@@ -100,16 +100,32 @@ threads:push({seed = 67}, ...); -- fires module.push to all the threads
 
 &nbsp;
 ### Manual Thread Assignment
-By default, `schedule` and `call` distribute jobs across your worker pool automatically. To target a specific actor by its `actorID`, use `scheduleThread` or `callThread`:
+By default, `schedule`, `call` and `push` spread work across the pool for you. If you want a job to run on one particular actor, use the `Thread` version of each method and pass the actor's number as the first argument.
+An actor's number is its position in the pool, from 1 to the thread count you passed to async.create:
 
 * **`threads:scheduleThread(actorID: number, id: any, ...)`**  
   Behaves like `schedule`, queueing a job for a specific actor and writing the output to the designated result buffer (`id`).
+  ```luau
+  local threads = async.create(module, 4)  -- actors are numbered 1, 2, 3, 4
+  threads:default()
+  threads:scheduleThread(2, id: any, ...)  -- runs on actor 2
+  ```
 
 * **`threads:callThread(actorID: number, ...)`**  
   Behaves like `call`, executing a fire-and-forget task directly on the target actor without allocating a result buffer.
+  ```luau
+  threads:callThread(1, ...)  -- runs on actor 1
+  ```
 
 * **`threads:pushThread(actorID: number, ...)`**  
   Behaves like `push`, broadcasting data only for a specific actor.
+  ```luau
+  threads:pushThread(3, ...) -- sends informations only to actor 3
+  ```
+
+
+> [!WARNING]
+> Passing an actorID outside 1 to threadCount throws an error (No thread found at idx ...).
 
 > [!TIP]
 > Use direct actor routing when your actors maintain isolated per-thread state (such as partitioned chunks or dedicated caches) and subsequent jobs must run on the exact same worker.
@@ -118,6 +134,14 @@ By default, `schedule` and `call` distribute jobs across your worker pool automa
 &nbsp;
 ### Additional Methods
 
+* **`threads:setThreads()`**
+  ```luau
+  const threads = async.create(script.foo, 4) -- initialize with 4 actors
+  ...
+  threads:setThreads(12) -- now threads has 12 actors
+  ```
+  > Calling this function often may cause performance issues, only use it when needed.
+  
 * **`threads:default()`**  
   Pre-allocates a result buffer for every active actor (`1` through `threads.alloc`).
   
@@ -130,6 +154,16 @@ By default, `schedule` and `call` distribute jobs across your worker pool automa
   	threads:createBuffer(n)
   end
   ```
+
+* **`threads:clearAllBuffers()`** : Clears all the values stored in buffers
+* **`threads:removeAllBuffers()`** : Removes all the buffers and clears them
+* **`threads:removeBuffer(id: any)`** : Remove a buffer and clears it
+* **`threads:clearBuffer(id: any)`** : Clears a buffer
+
+&ensp;
+## ♻️ Examples
+```
+```
 
 &ensp;
 ## ✨ Best Practices
