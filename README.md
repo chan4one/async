@@ -1,5 +1,7 @@
-### async
-async manages a pool of Actors so you can run ModuleScript functions in parallel and collect the results—no messaging boilerplate required. Built for compute-heavy workloads like linear algebra, procedural generation, batched raycasts, etc...
+## Async
+Async manages a pool of Actors so you can run ModuleScript functions in parallel and collect the results—no messaging boilerplate required. Built for compute-heavy workloads like linear algebra, procedural generation, batched raycasts, etc...
+
+[Download the latest release](https://github.com/chan4one/async/releases/latest)
 
 ## Getting started
 ### 1. Write a worker module
