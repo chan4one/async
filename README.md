@@ -8,7 +8,7 @@ Async manages a pool of Actors so you can run `ModuleScript` functions in parall
 ```luau
 threads = async.new(moduleScript: ModuleScript, threads: number?)
 ```
-Initializes the worker pool. The passed `ModuleScript` must export a `main` function (and optionally `sync` for broadcasts):
+Initializes the worker pool. The passed `ModuleScript` must export a `main` function:
 
 ```luau
 local module = {}
@@ -55,4 +55,15 @@ Executes `module.main` in parallel like `dispatch`, without queuing or returning
 ```luau
 threads:broadcast(...any)
 ```
-Fires `module.sync(...)` on every worker Actor at once. Useful for sharing static state instead of re-sending identical arguments on every `dispatch` or `call`.
+Shares data across all worker Actors at once—useful when passing the same static arguments across repeated `dispatch` or `call` jobs. To listen for broadcasted data, define `module.sync` in your worker `ModuleScript`:
+
+```luau
+local module = {}
+local sharedData = nil
+
+function module.sync(...any)
+	sharedData = ...
+end
+
+return module
+```
