@@ -1,5 +1,5 @@
 ## Async
-Async manages a pool of Actors so you can run ModuleScript functions in parallel and collect the results—no messaging boilerplate required. Built for compute-heavy workloads like linear algebra, procedural generation, batched raycasts, etc...
+Async manages a pool of Actors so you can run `ModuleScript` functions in parallel and collect the results—no messaging boilerplate required. Built for compute-heavy workloads like linear algebra, procedural generation, batched raycasts, and data processing.
 
 [Download the latest release](https://github.com/chan4one/async/releases/latest)
 
@@ -10,7 +10,7 @@ Async manages a pool of Actors so you can run ModuleScript functions in parallel
 -- moduleScript.luau
 local module = {}
 
--- this module will perform a raycast in parallel and return it
+-- Runs in parallel when dispatched or called
 function module.main(position: vector, direction: vector)
 	return workspace:Raycast(position, direction)
 end
@@ -19,204 +19,150 @@ return module
 ```
 
 > [!TIP]
-> Design module workers to process multiple values at once rather than one at a time.
+> Design worker modules to process batches of values at once rather than single elements per call.
 
-
-
-### 2. Create the threads pool
+### 2. Create the thread pool
 
 ```luau
 -- script.luau
 const async = require(path) -- require the library
-const threads = async.create(module, threadCount: number?) -- default threadCount is 6
+const pool = async.new(moduleScript, 6) -- default thread count is determined by bootstrap
 ```
+
+For full Luau `--!strict` type safety on job IDs, arguments, and return types, cast the pool using the exported generic type `async<K, args..., rets...>`:
+
+```luau
+-- Typed as: ID = number, Arguments = (vector, vector), Returns = (RaycastResult?)
+const pool = async.new(moduleScript, 8) :: async.async<number, (vector, vector), (RaycastResult?)>
+```
+
 > [!IMPORTANT]
-> Thread count directly impacts performance. Benchmark different `threadsCount` values to find the optimal fit for your workload, or adjust it dynamically using `async:setThreads(threads: number)`.
+> Thread count directly impacts performance. Benchmark different counts to find the optimal fit for your workload, or adjust it dynamically using `pool:resize(threads)`.
 
-&ensp;
-## 📖 API Documentation 
-### Schedule work
-**Allocate a result buffer** using a unique ID:
+---
+
+## 📖 API Documentation
+
+### Schedule & Collect Work
+Unlike earlier versions, buffers are now allocated automatically on dispatch and returned directly by `await()`, eliminating manual buffer creation and cleanup.
+
+**Dispatch jobs** in parallel under a group ID:
 ```luau
-threads:createBuffer(id: any);
+pool:dispatch(id: K, ...: args...)
 ```
-**Schedule jobs** to run in parallel against that buffer ID:
+Queues a job in round-robin order across the worker pool. If `id` does not have a buffer yet, one is created automatically.
+
+**Execute and await** all dispatched work:
 ```luau
-threads:schedule(id: any, ...any);
+const results = pool:await() -- returns {[K]: {{any}}}
 ```
-**Execute and synchronize** all scheduled work:
+Flushes all queued batches to the worker Actors, yields the current coroutine until every Actor finishes, and returns a dictionary mapping each `id` to an array of returned values.
+
 ```luau
-threads:collect();
+pool:dispatch(0, Vector3.zero, Vector3.yAxis * -50)
+pool:dispatch(0, Vector3.one, Vector3.yAxis * -50)
+
+const results = pool:await()
+print(results[0]) -- { RaycastResult1, RaycastResult2 }
 ```
-**Read** the returned results:
-```luau
-print(threads:readBuffer(0))
---[[
-    {
-      ...
-    }
-]]
-```
+
 > [!NOTE]
-> `readBuffer` always returns a table, even when only one value comes back. For a single result, use `threads:readBuffer(0)[1]`.
+> `await()` automatically clears internal result buffers and resets scheduling indices once all workers complete—you do not need to manually clear buffers between cycles.
 
+---
 
-> [!CAUTION]
-> Result buffers are not cleared automatically. Uncleared data persists across cycles and will remain in the buffer alongside new results during future schedule calls.
-> ```luau
-> -- call this after you read the data
-> threads:clearBuffer(id: any);
-> ```
+### Fire & Forget Work
+When a parallel task does not need to return any values, use `call` to execute immediately without queuing into batches or allocating return buffers:
 
-&nbsp;
-### Fire & Forget work
-When a parallel task doesn't need to return any values, use fire-and-forget functions. By skipping result buffer allocation and synchronization, they run faster with minimal overhead.
 ```luau
-threads:call(...any);
+pool:call(...: args...)
 ```
+Sends a `'call'` message directly to the next worker Actor in round-robin order.
 
-&nbsp;
-### Sharing data with threads
-To persist data inside your worker actors across calls, define a `push` function in your worker module:
+---
+
+### Sharing Data with Threads
+To persist state inside your worker Actors across calls, define a `sync` handler in your worker module (or handle the `'sync'` actor message):
+
 ```luau
--- This is just an example!
+-- workerModule.luau
 local module = {}
-local stored_value = nil
+local worldSeed = 0
 
-function module.push(parameters: {[any]: any}, ...)
-	stored_value = parameters
+function module.sync(seed: number)
+	worldSeed = seed
 end
 
-function module.main(...)
-	-- Use stored_value to perform operations
+function module.main(x: number, z: number)
+	return math.noise(x / 64, z / 64, worldSeed)
 end
 
 return module
 ```
-Broadcast state to all actors using `threads:push`:
+
+Broadcast state to every Actor in the pool simultaneously using `broadcast`:
+
 ```luau
-threads:push({seed = 67}, ...); -- fires module.push to all the threads
+pool:broadcast(1337) -- sends 'sync' with arguments to all active workers
 ```
-> [!TIP]
-> Use push when scheduling repeated jobs with static parameters—it avoids the overhead of re-sending unchanged data on every call.
-
-&nbsp;
-### Manual Thread Assignment
-By default, `schedule`, `call` and `push` spread work across the pool for you. If you want a job to run on one particular actor, use the `Thread` version of each method and pass the actor's number as the first argument.
-An actor's number is its position in the pool, from 1 to the thread count you passed to async.create:
-
-* **`threads:scheduleThread(actorID: number, id: any, ...)`**  
-  Behaves like `schedule`, queueing a job for a specific actor and writing the output to the designated result buffer (`id`).
-  ```luau
-  local threads = async.create(module, 4)  -- actors are numbered 1, 2, 3, 4
-  threads:default()
-  threads:scheduleThread(2, id: any, ...)  -- runs on actor 2
-  ```
-
-* **`threads:callThread(actorID: number, ...)`**  
-  Behaves like `call`, executing a fire-and-forget task directly on the target actor without allocating a result buffer.
-  ```luau
-  threads:callThread(1, ...)  -- runs on actor 1
-  ```
-
-* **`threads:pushThread(actorID: number, ...)`**  
-  Behaves like `push`, broadcasting data only for a specific actor.
-  ```luau
-  threads:pushThread(3, ...) -- sends informations only to actor 3
-  ```
-
-
-> [!WARNING]
-> Passing an actorID outside 1 to threadCount throws an error (No thread found at idx ...).
 
 > [!TIP]
-> Use direct actor routing when your actors maintain isolated per-thread state (such as partitioned chunks or dedicated caches) and subsequent jobs must run on the exact same worker.
+> Use `broadcast` when running repeated jobs with static configuration—it avoids re-serializing unchanged data on every `dispatch` or `call`.
 
+---
 
-&nbsp;
-### Additional Methods
+### Pool Management
 
-* **`threads:setThreads()`**
+- **`pool:resize(threads: number)`**
+  Dynamically scales the number of active worker Actors in the pool.
   ```luau
-  const threads = async.create(script.foo, 4) -- initialize with 4 actors
-  ...
-  threads:setThreads(12) -- now threads has 12 actors
+  const pool = async.new(script.Worker, 4)
+  pool:resize(12) -- scales pool to 12 Actors
   ```
-  > Calling this function often may cause performance issues, only use it when needed.
-  
-* **`threads:default()`**  
-  Pre-allocates a result buffer for every active actor (`1` through `threads.alloc`).
-  
-  ```luau
-  const threads = async.create(script.foo, 4)
-  threads:default()
-  
-  -- Equivalent to:
-  for n = 1, threads.alloc do
-  	threads:createBuffer(n)
-  end
-  ```
+  > [!WARNING]
+  > Resizing pools frequently incurs Actor creation/destruction overhead. Only resize when workload demands shift significantly.
 
-* **`threads:clearAllBuffers()`** : Clears all the values stored in buffers
-* **`threads:removeAllBuffers()`** : Removes all the buffers and clears them
-* **`threads:removeBuffer(id: any)`** : Remove a buffer and clears it
-* **`threads:clearBuffer(id: any)`** : Clears a buffer
+---
 
-&ensp;
-## ♻️ Examples
-```
-```
-
-&ensp;
 ## ✨ Best Practices
-### 1. Use buffers and send data smartly
-Moving data between Actors has a cost. Prefer a few large jobs over thousands of tiny ones, and avoid passing large nested tables. Pack numeric data into a Luau buffer where you can, and send that instead:
+
+### 1. Pack data into Luau buffers
+Crossing the VM boundary between Actors serializes arguments. Prefer fewer, larger batches over thousands of tiny dispatches, and pack numeric/vector data into a `buffer` whenever possible:
 
 ```luau
+-- AVOID: Sending large arrays of tables or structs
+pool:dispatch(1, largeTableOfVectors)
 
--- DON'T SEND THIS
-threads:schedule(id: any, table: {vector});
-
--- Pack all your vectors into a buffer and send that buffer to your threads
-threads:schedule(id: any, buf: buffer);
-
+-- PREFER: Packing data into a compact Luau buffer
+pool:dispatch(1, packedBuffer)
 ```
 
-### 2. Distribute work evenly
-Parallelism only pays off when every Actor has something to do. If one Actor gets overloaded while the others sit idle, you lose most of the benefit.
-`schedule` already balances jobs round-robin, so give it jobs of similar size. Split big workloads into equal chunks:
+### 2. Distribute work evenly across Actors
+`dispatch` distributes jobs round-robin (`_idx % alloc + 1`). Splitting a large dataset into chunks equal to your thread count ensures every Actor finishes at roughly the same time:
 
 ```luau
--- Allocate memory
-local threadscount = threads.alloc
-for n = 1, theadscount do
-    threads:createBuffer(n)
+const threadCount = 8
+const pool = async.new(script.Worker, threadCount) :: async.async<number, (number, number), (number)>
+
+const totalItems = 10000
+const chunkSize = math.ceil(totalItems / threadCount)
+
+for id = 1, threadCount do
+	const startIdx = (id - 1) * chunkSize + 1
+	const endIdx = math.min(id * chunkSize, totalItems)
+	if startIdx <= totalItems then
+		pool:dispatch(id, startIdx, endIdx)
+	end
 end
 
--- Run work in parallel
-local id = 1
-local chunksize = math.ceil(#items / threadCount)
-for n = 1, #items, chunksize do
-    threads:schedule(id, n, math.min(i + chunkSize - 1, #items))
-    id += 1
+const results = pool:await()
+for id = 1, threadCount do
+	const chunkOutput = results[id]
 end
-threads:collect()
-
--- Read the work
-for n = 1, threads.alloc do
-    local data = threads:read(n);
-end
-
--- Clear the work
-threads:clearAllBuffers(...)
-
 ```
+
 > [!IMPORTANT]
-> Parallel execution does not guarantee return order within a single buffer. Assign incremental buffer IDs to each task and read them back sequentially to preserve ordering.
+> Because `await()` packs results as workers finish, ordering within a single shared `id` is not guaranteed. Assign unique sequential `id` keys per chunk if output order matters.
 
-
-### 3. Match the Actor count to the job
-More Actors is not always better. Each one has overhead, so for small workloads a handful is plenty.
-
-> [!NOTE]
-> Scaling up actor count only improves performance when your workload is compute-bound—meaning execution time outweighs cross-VM memory transfer and cloning overhead.
+### 3. Match Actor count to compute cost
+More Actors do not always mean faster execution. Each Actor adds cross-VM messaging and memory overhead—scale up only when task execution time outweighs serialization cost.
